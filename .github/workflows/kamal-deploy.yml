@@ -1,0 +1,130 @@
+# Workflow réutilisable : déploiement Kamal d'un projet perso.
+#
+# Appelé par le release.yml de chaque projet :
+#   jobs:
+#     deploy:
+#       uses: Zooip/kamal-ci/.github/workflows/kamal-deploy.yml@main
+#       with: { server: netcup1.lesnarbonne.fr, bws: true }
+#       secrets: inherit
+#
+# Secrets attendus dans le repo appelant : SSH_PRIVATE_KEY, BWS_ACCESS_TOKEN (si bws: true).
+# GITHUB_TOKEN est fourni par Actions (packages: write) pour ghcr.io.
+name: Kamal deploy
+
+on:
+  workflow_call:
+    inputs:
+      server:
+        description: Hôte SSH du serveur (pour ssh-keyscan) — doit être égal à servers.web du deploy.yml
+        type: string
+        default: netcup1.lesnarbonne.fr
+      bws:
+        description: Installer bws (Bitwarden Secrets Manager) et fournir BWS_ACCESS_TOKEN à kamal
+        type: boolean
+        default: true
+      bws_version:
+        description: Version de la CLI bws
+        type: string
+        default: "1.0.0"
+      ruby_version:
+        description: Ruby utilisé pour installer la gem kamal
+        type: string
+        default: "3.3.5"
+      kamal_version:
+        description: Version de kamal ; vide = contenu de .kamal/version du projet
+        type: string
+        default: ""
+      destination:
+        description: Destination kamal (-d), vide pour la prod
+        type: string
+        default: ""
+      kamal_command:
+        description: Commande kamal à exécuter (deploy, setup, redeploy…)
+        type: string
+        default: deploy
+      environment:
+        description: Environment GitHub (protection, secrets d'environnement)
+        type: string
+        default: online
+
+concurrency:
+  # Un seul déploiement à la fois par repo, jamais annulé : un deploy tué laisse un lock Kamal.
+  group: kamal-${{ github.repository }}-${{ inputs.destination }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+
+    env:
+      DOCKER_BUILDKIT: 1
+      SERVER_ADDR: ${{ inputs.server }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Résoudre la version de kamal
+        id: kamal_version
+        run: |
+          if [ -n "${{ inputs.kamal_version }}" ]; then
+            v="${{ inputs.kamal_version }}"
+          elif [ -f .kamal/version ]; then
+            v="$(tr -d '[:space:]' < .kamal/version)"
+          else
+            echo "::error::.kamal/version absent et input kamal_version vide"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "kamal $v"
+
+      # Ruby ne sert qu'à la gem kamal : pas de Gemfile, pas de bundler-cache.
+      - name: Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ inputs.ruby_version }}
+
+      - name: Installer kamal
+        run: gem install kamal -v "${{ steps.kamal_version.outputs.version }}" --no-document
+
+      - name: Installer bws
+        if: ${{ inputs.bws }}
+        run: |
+          v="${{ inputs.bws_version }}"
+          wget -q "https://github.com/bitwarden/sdk-sm/releases/download/bws-v${v}/bws-x86_64-unknown-linux-gnu-${v}.zip"
+          unzip -q "bws-x86_64-unknown-linux-gnu-${v}.zip"
+          sudo mv bws /usr/local/bin/bws
+          rm "bws-x86_64-unknown-linux-gnu-${v}.zip"
+          bws --version
+
+      - name: Docker Buildx (cache)
+        uses: docker/setup-buildx-action@v3
+
+      - name: Exposer le runtime GitHub (cache gha)
+        uses: crazy-max/ghaction-github-runtime@v3
+
+      - name: Connexion SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          eval "$(ssh-agent -s)"
+          ssh-add ~/.ssh/id_ed25519
+          ssh-keyscan "$SERVER_ADDR" >> ~/.ssh/known_hosts
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: kamal ${{ inputs.kamal_command }}
+        run: |
+          dest=""
+          [ -n "${{ inputs.destination }}" ] && dest="-d ${{ inputs.destination }}"
+          kamal ${{ inputs.kamal_command }} $dest
+        env:
+          BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEW_PR_NUMBER: ${{ github.event.pull_request.number }}
