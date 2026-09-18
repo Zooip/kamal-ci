@@ -47,14 +47,15 @@ on:
         type: string
         default: online
 
-concurrency:
-  # Un seul déploiement à la fois par repo, jamais annulé : un deploy tué laisse un lock Kamal.
-  group: kamal-${{ github.repository }}-${{ inputs.destination }}
-  cancel-in-progress: false
-
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    # Au niveau job : un `concurrency` au niveau workflow n'est pas accepté dans un workflow
+    # appelé (startup_failure). Un seul déploiement à la fois par repo, jamais annulé :
+    # un deploy tué laisse un lock Kamal.
+    concurrency:
+      group: kamal-${{ github.repository }}-${{ inputs.destination }}
+      cancel-in-progress: false
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
