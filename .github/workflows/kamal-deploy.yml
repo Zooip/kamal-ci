@@ -29,7 +29,7 @@ on:
       ruby_version:
         description: Ruby utilisé pour installer la gem kamal
         type: string
-        default: "3.3.5"
+        default: "3.3"   # dernière 3.3.x : les runners récents ne gardent que le dernier patch
       kamal_version:
         description: Version de kamal ; vide = contenu de .kamal/version du projet
         type: string
