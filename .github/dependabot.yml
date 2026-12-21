@@ -1,0 +1,11 @@
+# Une PR par semaine pour les actions épinglées par SHA dans .github/workflows.
+# Fusionner ne change rien dans les projets : ils suivent les tags publiés (README, « Publier une version »).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

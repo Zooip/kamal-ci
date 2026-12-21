@@ -1,23 +1,20 @@
 # Workflow réutilisable : déploiement Kamal d'un projet perso.
 #
-# Appelé par le release.yml de chaque projet :
-#   jobs:
-#     deploy:
-#       uses: Zooip/kamal-ci/.github/workflows/kamal-deploy.yml@main
-#       with: { server: netcup1.lesnarbonne.fr, bws: true }
-#       secrets: inherit
-#
-# Secrets attendus dans le repo appelant : SSH_PRIVATE_KEY, BWS_ACCESS_TOKEN (si bws: true).
-# GITHUB_TOKEN est fourni par Actions (packages: write) pour ghcr.io.
+# Appelé par le release.yml de chaque projet, épinglé au SHA complet d'une version publiée
+# (exemple dans le README). GITHUB_TOKEN est fourni par Actions (packages: write) pour ghcr.io.
 name: Kamal deploy
 
 on:
   workflow_call:
     inputs:
       server:
-        description: Hôte SSH du serveur (pour ssh-keyscan) — doit être égal à servers.web du deploy.yml
+        description: Hôte SSH du serveur — doit être égal à servers.web du deploy.yml
         type: string
         default: netcup1.lesnarbonne.fr
+      server_host_key:
+        description: Clé d'hôte publique du serveur (« ssh-ed25519 AAAA… ») ; vide = clé connue de ce workflow
+        type: string
+        default: ""
       bws:
         description: Installer bws (Bitwarden Secrets Manager) et fournir BWS_ACCESS_TOKEN à kamal
         type: boolean
@@ -26,6 +23,10 @@ on:
         description: Version de la CLI bws
         type: string
         default: "1.0.0"
+      bws_sha256:
+        description: Empreinte SHA-256 du zip bws linux x86_64 ; vide = empreinte connue de ce workflow
+        type: string
+        default: ""
       ruby_version:
         description: Ruby utilisé pour installer la gem kamal
         type: string
@@ -46,6 +47,14 @@ on:
         description: Environment GitHub (protection, secrets d'environnement)
         type: string
         default: online
+    # GITHUB_TOKEN est toujours fourni : le déclarer ici est refusé par Actions.
+    secrets:
+      SSH_PRIVATE_KEY:
+        description: Clé SSH privée autorisée sur le serveur
+        required: true
+      BWS_ACCESS_TOKEN:
+        description: Jeton Bitwarden Secrets Manager, à ne passer que si bws vaut true
+        required: false
 
 jobs:
   deploy:
@@ -68,14 +77,28 @@ jobs:
       SERVER_ADDR: ${{ inputs.server }}
 
     steps:
+      # Un secret absent arrive ici comme une chaîne vide, sans erreur d'Actions.
+      - name: Vérifier les secrets
+        run: |
+          if [ "$HAS_SSH_PRIVATE_KEY" != true ]; then
+            echo "::error::secret SSH_PRIVATE_KEY vide ou non transmis"; exit 1
+          fi
+          if [ "$USE_BWS" = true ] && [ "$HAS_BWS_ACCESS_TOKEN" != true ]; then
+            echo "::error::bws: true mais secret BWS_ACCESS_TOKEN vide ou non transmis"; exit 1
+          fi
+        env:
+          USE_BWS: ${{ inputs.bws }}
+          HAS_SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY != '' }}
+          HAS_BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN != '' }}
+
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Résoudre la version de kamal
         id: kamal_version
         run: |
-          if [ -n "${{ inputs.kamal_version }}" ]; then
-            v="${{ inputs.kamal_version }}"
+          if [ -n "$KAMAL_VERSION_INPUT" ]; then
+            v="$KAMAL_VERSION_INPUT"
           elif [ -f .kamal/version ]; then
             v="$(tr -d '[:space:]' < .kamal/version)"
           else
@@ -83,49 +106,84 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "kamal $v"
+        env:
+          KAMAL_VERSION_INPUT: ${{ inputs.kamal_version }}
 
       # Ruby ne sert qu'à la gem kamal : pas de Gemfile, pas de bundler-cache.
       - name: Ruby
-        uses: ruby/setup-ruby@v1
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: ${{ inputs.ruby_version }}
 
       - name: Installer kamal
-        run: gem install kamal -v "${{ steps.kamal_version.outputs.version }}" --no-document
+        run: gem install kamal -v "$KAMAL_GEM_VERSION" --no-document
+        env:
+          KAMAL_GEM_VERSION: ${{ steps.kamal_version.outputs.version }}
 
+      # Empreintes : fichier bws-sha256-checksums-<version>.txt de la release Bitwarden.
       - name: Installer bws
         if: ${{ inputs.bws }}
         run: |
-          v="${{ inputs.bws_version }}"
-          wget -q "https://github.com/bitwarden/sdk-sm/releases/download/bws-v${v}/bws-x86_64-unknown-linux-gnu-${v}.zip"
-          unzip -q "bws-x86_64-unknown-linux-gnu-${v}.zip"
-          sudo mv bws /usr/local/bin/bws
-          rm "bws-x86_64-unknown-linux-gnu-${v}.zip"
+          case "$BWS_VERSION" in
+            1.0.0) known=9077fb7b336a62abc8194728fea8753afad8b0baa3a18723fc05fc02fdb53568 ;;
+            *) known="" ;;
+          esac
+          sha256="${BWS_SHA256:-$known}"
+          if [ -z "$sha256" ]; then
+            echo "::error::empreinte inconnue pour bws $BWS_VERSION : renseigner l'input bws_sha256"; exit 1
+          fi
+          zip="$RUNNER_TEMP/bws.zip"
+          curl -fsSL --retry 3 -o "$zip" \
+            "https://github.com/bitwarden/sdk-sm/releases/download/bws-v${BWS_VERSION}/bws-x86_64-unknown-linux-gnu-${BWS_VERSION}.zip"
+          echo "$sha256  $zip" | sha256sum --check --strict
+          unzip -q "$zip" bws -d "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/bws" /usr/local/bin/bws
           bws --version
+        env:
+          BWS_VERSION: ${{ inputs.bws_version }}
+          BWS_SHA256: ${{ inputs.bws_sha256 }}
 
       - name: Docker Buildx (cache)
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Exposer le runtime GitHub (cache gha)
-        uses: crazy-max/ghaction-github-runtime@v3
+        uses: crazy-max/ghaction-github-runtime@3cb05d89e1f492524af3d41a1c98c83bc3025124 # v3.1.0
 
+      # La clé d'hôte est connue d'avance, jamais demandée au réseau. Deux réglages comptent :
+      # - entrée hachée (ssh-keygen -H) : sshkit, utilisé par kamal, ignore une entrée en clair
+      #   qui ne porte pas aussi l'IP du serveur ;
+      # - StrictHostKeyChecking yes : sinon net-ssh accepte sans rien dire un hôte inconnu.
       - name: Connexion SSH
         run: |
+          case "$SERVER_ADDR" in
+            netcup1.lesnarbonne.fr) known="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILuQvHpnRh2J4ru1pAlW0MvRKZY3C70VkvOFIis/LMMw" ;;
+            *) known="" ;;
+          esac
+          host_key="${SERVER_HOST_KEY:-$known}"
+          if [ -z "$host_key" ]; then
+            echo "::error::clé d'hôte inconnue pour $SERVER_ADDR : renseigner l'input server_host_key"; exit 1
+          fi
+          umask 077
           mkdir -p ~/.ssh
-          echo "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
+          printf '%s %s\n' "$SERVER_ADDR" "$host_key" > ~/.ssh/known_hosts
+          ssh-keygen -l -f ~/.ssh/known_hosts
+          ssh-keygen -q -H -f ~/.ssh/known_hosts
+          printf 'Host *\n  StrictHostKeyChecking yes\n' > ~/.ssh/config
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           eval "$(ssh-agent -s)"
           ssh-add ~/.ssh/id_ed25519
-          ssh-keyscan "$SERVER_ADDR" >> ~/.ssh/known_hosts
         env:
+          SERVER_HOST_KEY: ${{ inputs.server_host_key }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
 
       - name: kamal ${{ inputs.kamal_command }}
         run: |
-          dest=""
-          [ -n "${{ inputs.destination }}" ] && dest="-d ${{ inputs.destination }}"
-          kamal ${{ inputs.kamal_command }} $dest
+          read -ra args <<< "$DEPLOY_COMMAND"
+          if [ -n "$DEPLOY_DESTINATION" ]; then args+=(-d "$DEPLOY_DESTINATION"); fi
+          kamal "${args[@]}"
         env:
-          BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+          DEPLOY_COMMAND: ${{ inputs.kamal_command }}
+          DEPLOY_DESTINATION: ${{ inputs.destination }}
+          BWS_ACCESS_TOKEN: ${{ inputs.bws && secrets.BWS_ACCESS_TOKEN || '' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REVIEW_PR_NUMBER: ${{ github.event.pull_request.number }}
