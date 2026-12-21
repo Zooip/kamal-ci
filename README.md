@@ -92,8 +92,11 @@ Prérequis dans le projet :
 3. Dependabot ouvre une PR dans chaque projet avec le nouveau SHA et le nouveau commentaire de
    version. La fusionner **redéploie** le projet.
 
-Sans tag, Dependabot suit le dernier commit de `main` : chaque commit d'ici, même de
-documentation, ouvrirait une PR partout.
+Dependabot a besoin de ces tags :
+
+- sans aucun tag de version dans ce dépôt, il ne propose rien aux projets ;
+- si un projet épingle un commit qui n'est pas celui d'un tag, il propose le dernier commit de
+  `main` au lieu d'une version. Épingler toujours le commit d'un tag.
 
 ## Mettre à jour kamal pour tous les projets
 
