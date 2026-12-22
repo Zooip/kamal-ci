@@ -6,6 +6,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Attendre 7 jours après une publication : une version compromise est souvent
+    # retirée avant d'arriver ici.
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]

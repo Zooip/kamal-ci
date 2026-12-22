@@ -83,6 +83,34 @@ Prérequis dans le projet :
   « Installer bws » l'empreinte publiée par Bitwarden (`bws-sha256-checksums-<version>.txt` dans
   la release) et modifier le défaut de `bws_version`.
 
+## Tests
+
+`.github/workflows/ci.yml` tourne sur chaque PR (celles de Dependabot comprises) et sur `main`.
+Rien ne se connecte au serveur ni ne pousse sur ghcr.io.
+
+| job | vérifie |
+|---|---|
+| `actionlint` | syntaxe des workflows, expressions `${{ }}`, inputs des actions, shellcheck des `run:` |
+| `zizmor` | sécurité des workflows (injections, épinglage, permissions) ; les exceptions sont commentées `# zizmor: ignore[…]` sur place |
+| Scripts des étapes | `test/steps.sh` : les `run:` de `kamal-deploy.yml`, lancés hors Actions, dont les refus attendus (secret manquant, empreinte bws fausse, clé d'hôte inconnue, commande non interprétée) |
+| Essai complet | `kamal-deploy.yml` de bout en bout sur `test/fixture` : Ruby, kamal (`.kamal/version` de ce dépôt), bws, buildx, cache gha, SSH, puis `kamal build push` vers un registre local au runner |
+
+En local : `test/steps.sh` (bash, ruby, ssh-keygen, curl).
+
+L'essai complet a besoin du secret `TEST_SSH_PRIVATE_KEY` : une clé ed25519 jetable, autorisée
+sur aucun serveur, déclarée **à la fois** en secret Actions et en secret Dependabot (une PR
+Dependabot ne voit que ces derniers) :
+
+```bash
+ssh-keygen -t ed25519 -N '' -C kamal-ci-test -f /tmp/kamal-ci-test
+gh secret set TEST_SSH_PRIVATE_KEY --repo Zooip/kamal-ci < /tmp/kamal-ci-test
+gh secret set TEST_SSH_PRIVATE_KEY --repo Zooip/kamal-ci --app dependabot < /tmp/kamal-ci-test
+rm /tmp/kamal-ci-test /tmp/kamal-ci-test.pub
+```
+
+`.kamal/version` à la racine ne sert qu'à l'essai : la version utilisée par un projet reste
+celle de son propre `.kamal/version`.
+
 ## Publier une version
 
 1. Fusionner la PR dans `main`. Les projets, épinglés, ne changent pas encore.
