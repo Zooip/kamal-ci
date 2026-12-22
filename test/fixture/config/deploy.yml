@@ -1,0 +1,21 @@
+# Projet factice pour .github/workflows/ci.yml : seul `kamal build dev` l'utilise.
+# Il ne parle à aucun serveur et ne pousse sur aucun registre.
+service: kamal-ci-test
+image: zooip/kamal-ci-test
+
+servers:
+  web:
+    - 192.0.2.1   # TEST-NET-1 (RFC 5737) : adresse qui ne route nulle part
+
+# Registre local : aucun identifiant à fournir, rien n'est poussé par `build dev`.
+registry:
+  server: localhost:5555
+
+# Comme les projets : build depuis un clone git du dépôt (pas de `context`), et cache gha,
+# celui que docker/setup-buildx-action et ghaction-github-runtime rendent utilisable.
+builder:
+  arch: amd64
+  dockerfile: test/fixture/Dockerfile
+  cache:
+    type: gha
+    options: mode=max
