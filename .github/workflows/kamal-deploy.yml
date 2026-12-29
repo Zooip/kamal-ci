@@ -179,11 +179,30 @@ jobs:
           SERVER_HOST_KEY: ${{ inputs.server_host_key }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
 
+      # Deux déploiements simultanés d'apps différentes (le `concurrency` ci-dessus ne vaut
+      # que pour un repo) peuvent tirer la même couche d'image sur le serveur. Avec le store
+      # d'images containerd de Docker 29, le second `docker pull` échoue alors sur
+      # « failed commit on ref "layer-sha256:…" ». Le pull a lieu avant la prise du lock
+      # kamal : rien n'a bougé sur le serveur. Pour ce seul message, et seulement pour
+      # deploy / redeploy, un nouvel essai unique après une pause tirée au hasard (pour ne
+      # pas recroiser l'autre déploiement), avec --skip-push : l'image est déjà sur ghcr.io.
       - name: kamal ${{ inputs.kamal_command }}
         run: |
           read -ra args <<< "$DEPLOY_COMMAND"
           if [ -n "$DEPLOY_DESTINATION" ]; then args+=(-d "$DEPLOY_DESTINATION"); fi
-          kamal "${args[@]}"
+          log="$RUNNER_TEMP/kamal.log"
+          status=0
+          kamal "${args[@]}" 2>&1 | tee "$log" || status=$?
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          case "${args[0]}" in
+            deploy|redeploy) ;;
+            *) exit "$status" ;;
+          esac
+          if ! grep -qF 'failed commit on ref' "$log"; then exit "$status"; fi
+          delay="${KAMAL_RETRY_DELAY:-$((30 + RANDOM % 31))}"
+          echo "::warning::docker pull en collision avec un autre déploiement (store containerd) : nouvel essai dans ${delay} s, sans rebuild"
+          sleep "$delay"
+          kamal "${args[@]}" --skip-push
         env:
           DEPLOY_COMMAND: ${{ inputs.kamal_command }}
           DEPLOY_DESTINATION: ${{ inputs.destination }}
