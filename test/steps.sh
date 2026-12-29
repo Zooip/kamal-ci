@@ -29,6 +29,7 @@ step_script() {
 #   BEFORE  commandes lancées dans le dossier du projet avant l'étape
 #   AFTER   commandes ajoutées à la fin du script de l'étape
 #   EXACT   sortie attendue mot pour mot, lignes jointes par des espaces
+#   CODE    code de sortie attendu (avec refus)
 #   CHECK   commandes lancées après l'étape, qui doivent réussir ($dir = dossier du cas)
 #   EXTRA_PATH  dossier ajouté en tête du PATH
 cas() {
@@ -55,6 +56,8 @@ cas() {
       why="code $code, réussite attendue"
     elif [ "$want" = refus ] && [ "$code" -eq 0 ]; then
       why="réussite, refus attendu"
+    elif [ -n "${CODE:-}" ] && [ "$code" -ne "$CODE" ]; then
+      why="code $code, $CODE attendu"
     elif [ -n "$expect" ] && ! grep -qF -- "$expect" "$out"; then
       why="sortie sans « $expect »"
     elif [ -n "${EXACT:-}" ] && [ "$(tr '\n' ' ' < "$out" | sed 's/ $//')" != "$EXACT" ]; then
@@ -159,6 +162,62 @@ cas "kamal : commande en plusieurs mots + destination" "kamal …" ok "" \
 EXTRA_PATH="$WORK/bin" EXACT='[deploy] [$(touch] [pwned)] [*]' CHECK='[ ! -e "$dir/repo/pwned" ]' \
 cas "kamal : la commande n'est pas interprétée par le shell" "kamal …" ok "" \
   DEPLOY_COMMAND='deploy $(touch pwned) *' DEPLOY_DESTINATION=
+
+# --- Nouvel essai après une collision de docker pull ------------------------------------
+
+# Un faux kamal qui compte ses appels, note ses arguments, et échoue sur ses FAIL_TIMES
+# premiers appels avec le message FAIL_MESSAGE (sur stderr, comme sshkit). Avec FAIL_TIMES=0,
+# il réussit en affichant quand même FAIL_MESSAGE.
+mkdir -p "$WORK/bin-echec"
+cat > "$WORK/bin-echec/kamal" <<'EOF'
+#!/usr/bin/env bash
+n=$(( $(cat "$KAMAL_CALLS" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$KAMAL_CALLS"
+echo "appel $n : $*"
+if [ "$n" -le "${FAIL_TIMES:-0}" ]; then
+  echo "  ERROR (SSHKit::Command::Failed): Exception while executing on host h: docker exit status: 1" >&2
+  echo "docker stderr: $FAIL_MESSAGE" >&2
+  exit 3
+fi
+if [ -n "${FAIL_MESSAGE:-}" ]; then echo "$FAIL_MESSAGE"; fi
+EOF
+chmod +x "$WORK/bin-echec/kamal"
+
+collision='failed commit on ref "layer-sha256:835b": commit failed: rename ingest/x/data blobs/sha256/835b: no such file or directory'
+calls="$WORK/case/calls"
+
+EXTRA_PATH="$WORK/bin-echec" CHECK='[ "$(cat "$dir/calls")" = 2 ]' \
+cas "kamal : collision de pull → un nouvel essai, réussi" "kamal …" ok \
+  "appel 2 : deploy -d review --skip-push" \
+  DEPLOY_COMMAND=deploy DEPLOY_DESTINATION=review KAMAL_RETRY_DELAY=0 \
+  KAMAL_CALLS="$calls" FAIL_TIMES=1 FAIL_MESSAGE="$collision"
+
+EXTRA_PATH="$WORK/bin-echec" CHECK='[ "$(cat "$dir/calls")" = 2 ]' \
+cas "kamal : redeploy aussi" "kamal …" ok "appel 2 : redeploy --skip-push" \
+  DEPLOY_COMMAND=redeploy DEPLOY_DESTINATION= KAMAL_RETRY_DELAY=0 \
+  KAMAL_CALLS="$calls" FAIL_TIMES=1 FAIL_MESSAGE="$collision"
+
+EXTRA_PATH="$WORK/bin-echec" CODE=3 CHECK='[ "$(cat "$dir/calls")" = 2 ]' \
+cas "kamal : collision deux fois → échec, pas de troisième essai" "kamal …" refus \
+  "nouvel essai dans 0 s" \
+  DEPLOY_COMMAND=deploy DEPLOY_DESTINATION= KAMAL_RETRY_DELAY=0 \
+  KAMAL_CALLS="$calls" FAIL_TIMES=5 FAIL_MESSAGE="$collision"
+
+# Le code de sortie de kamal est gardé : 3, pas le 1 d'un grep ou d'un tee.
+EXTRA_PATH="$WORK/bin-echec" CODE=3 CHECK='[ "$(cat "$dir/calls")" = 1 ] && ! grep -q "nouvel essai" "$out"' \
+cas "kamal : autre erreur → pas de nouvel essai" "kamal …" refus "healthcheck" \
+  DEPLOY_COMMAND=deploy DEPLOY_DESTINATION= KAMAL_RETRY_DELAY=0 \
+  KAMAL_CALLS="$calls" FAIL_TIMES=1 FAIL_MESSAGE="target failed to become healthy (healthcheck)"
+
+EXTRA_PATH="$WORK/bin-echec" CODE=3 CHECK='[ "$(cat "$dir/calls")" = 1 ]' \
+cas "kamal : collision hors deploy/redeploy → pas de nouvel essai" "kamal …" refus "failed commit on ref" \
+  DEPLOY_COMMAND="build push" DEPLOY_DESTINATION= KAMAL_RETRY_DELAY=0 \
+  KAMAL_CALLS="$calls" FAIL_TIMES=1 FAIL_MESSAGE="$collision"
+
+EXTRA_PATH="$WORK/bin-echec" CHECK='[ "$(cat "$dir/calls")" = 1 ]' \
+cas "kamal : succès dont la sortie contient le message → pas de nouvel essai" "kamal …" ok "" \
+  DEPLOY_COMMAND=deploy DEPLOY_DESTINATION= KAMAL_RETRY_DELAY=0 \
+  KAMAL_CALLS="$calls" FAIL_TIMES=0 FAIL_MESSAGE="$collision"
 
 echo
 echo "$passed ok, $failed en échec"

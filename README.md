@@ -83,6 +83,18 @@ Prérequis dans le projet :
   « Installer bws » l'empreinte publiée par Bitwarden (`bws-sha256-checksums-<version>.txt` dans
   la release) et modifier le défaut de `bws_version`.
 
+## Nouvel essai après une collision de `docker pull`
+
+Le `concurrency` du job ne vaut que pour un repo : deux apps peuvent se déployer en même temps
+et tirer la même couche d'image sur le serveur. Avec le store d'images containerd (défaut de
+Docker 29), le second pull échoue alors sur `failed commit on ref "layer-sha256:…"`.
+
+Pour ce seul message, et seulement pour `deploy` et `redeploy`, l'étape kamal attend 30 à 60 s
+(tirées au hasard) et relance une fois la commande avec `--skip-push` : l'image est déjà sur
+ghcr.io. Le pull a lieu avant la prise du lock kamal, rien n'a changé sur le serveur entre-temps.
+Toute autre erreur (healthcheck, lock, build…) fait échouer le job sans nouvel essai, avec le
+code de sortie de kamal.
+
 ## Tests
 
 `.github/workflows/ci.yml` tourne sur chaque PR (celles de Dependabot comprises) et sur `main`.
@@ -92,7 +104,7 @@ Rien ne se connecte au serveur ni ne pousse sur ghcr.io.
 |---|---|
 | `actionlint` | syntaxe des workflows, expressions `${{ }}`, inputs des actions, shellcheck des `run:` |
 | `zizmor` | sécurité des workflows (injections, épinglage, permissions) ; les exceptions sont commentées `# zizmor: ignore[…]` sur place |
-| Scripts des étapes | `test/steps.sh` : les `run:` de `kamal-deploy.yml`, lancés hors Actions, dont les refus attendus (secret manquant, empreinte bws fausse, clé d'hôte inconnue, commande non interprétée) |
+| Scripts des étapes | `test/steps.sh` : les `run:` de `kamal-deploy.yml`, lancés hors Actions, dont les refus attendus (secret manquant, empreinte bws fausse, clé d'hôte inconnue, commande non interprétée) et le nouvel essai après une collision de pull |
 | Essai complet | `kamal-deploy.yml` de bout en bout sur `test/fixture` : Ruby, kamal (`.kamal/version` de ce dépôt), bws, buildx, cache gha, SSH, puis `kamal build push` vers un registre local au runner |
 
 En local : `test/steps.sh` (bash, ruby, ssh-keygen, curl).
